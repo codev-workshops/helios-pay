@@ -1,5 +1,7 @@
 # Helios Pay — threat model
 
+> Updated from this file's earlier version (its decisions are the user's). This version adds the **Statement service** component (`services/statement-service/`) and the hardcoded tokens in `.github/workflows/deploy.yml`. Security scans of this repo exclude `demo/**`, `security/poc/**` and `security/baseline/**` (answer key, PoCs and synthetic prior-scan data, not system code).
+
 Built from `Cognition-Partner-Workshops/helios-pay` at `5ad1a6c`. Sources: `README.md`, `SECURITY.md`, `docker-compose.yml`, `.env.example`, `services/*`, `web/`, `infra/`.
 
 > `SECURITY.md` says Helios Pay is **intentionally vulnerable** and meant to run only on an isolated local or workshop network. The user chose to judge it as production, as Claude Security's assessments do.
@@ -13,11 +15,12 @@ Helios Pay is a multi-tenant B2B payments and invoice platform. Tenants (`acme`,
 | **Web console** | `web/` | Next.js 14 operator console and Support Copilot UI (:3000). Keeps the JWT client-side. |
 | **Core API** | `services/core-api/` | FastAPI (:8000). Auth, users, invoices, documents, imports, reports, copilot, diagnostics, admin. Owns the schema (Alembic). |
 | **Partner gateway** | `services/partner-gateway/` | Express/TypeScript (:8080). Partner webhook registration and outbound HMAC-signed callbacks. |
+| **Statement service** | `services/statement-service/` | PHP 8.5.11 on Apache mod_php (:8095). Partner remittance CSV upload (`POST /remittances/import`, pre-auth multipart) and listing (`GET /remittances`, unauthenticated). Runtime below the PHP2Shell fix floor (CVE-2026-109618/109619, fixed 8.5.12). |
 | **Ledger worker** | `services/ledger-worker/` | Go (:8090). Ledger balances and refunds (money movement), on Postgres and Redis. |
 | **Infrastructure** | `infra/terraform`, `infra/helm`, `docker-compose.yml`, `.env.example`, `Makefile`, `.github/workflows` | AWS VPC/SG, RDS, S3 documents bucket, IAM, Helm chart, compose stack, seed bring-up, CI/deploy. |
 
 ### Trust boundaries
-- Internet → web (:3000), core-api (:8000) and partner-gateway (:8080).
+- Internet → web (:3000), core-api (:8000), partner-gateway (:8080) and statement-service (:8095; partner-facing, no auth in `public/index.php`). Internet-facing for partners in a real deployment (user's answer).
 - Internal network → ledger-worker (:8090) and core-api `/admin/metrics`: internal-only in a real deployment (user's answer), although `docker-compose.yml` publishes :8090 and redis (:6379) to the host.
 - Service → Postgres: one shared `helios` database. Every service uses the same superuser / RDS master account.
 - Tenant ↔ tenant: isolation is application-enforced only (`require_tenant` in `app/services/authz.py`, or `tenant_id` filters in queries).
@@ -25,7 +28,7 @@ Helios Pay is a multi-tenant B2B payments and invoice platform. Tenants (`acme`,
 - Core API → LLM (copilot; `HELIOS_LLM_MODE=stub` by default). Invoice memo text reaches the model and its tools.
 
 ## Entry points and who can reach them
-- **Unauthenticated, internet:** `POST /auth/login`, `POST /auth/password-reset/request|confirm`, `/healthz`, and `/legacy/debug` when `HELIOS_ENABLE_LEGACY` is on.
+- **Unauthenticated, internet:** statement-service `POST /remittances/import`, `GET /remittances`, `GET /version`; `POST /auth/login`, `POST /auth/password-reset/request|confirm`, `/healthz`, and `/legacy/debug` when `HELIOS_ENABLE_LEGACY` is on.
 - **Unauthenticated, internal network only:** `GET /admin/metrics` (the admin router is mounted without `get_current_claims` in `app/main.py`) and ledger-worker `/refunds` (no auth in `cmd/server.go`).
 - **Any authenticated role** (`get_current_claims` in `app/core/deps.py`, applied per router in `main.py`): copilot, diagnostics, documents, imports, invoices, reports and users. Role checks (`require_role`) and tenant checks (`require_tenant`) are applied per route, not globally.
 - **Partner gateway:** `requireAuth` in `src/middleware/auth.ts` verifies the JWT (HS256, audience `helios`) but checks no role or tenant.
@@ -87,6 +90,7 @@ Helios Pay is a multi-tenant B2B payments and invoice platform. Tenants (`acme`,
   - Reset tokens come from `secrets` and are never returned to the caller (`app/services/reset.py`, `routers/auth.py`).
   - Webhooks are signed per partner.
   - Seeded accounts never share a published password (`app/seed.py`, `web/app/login/page.tsx`).
+  - CI/CD workflows reference secrets via `${{ secrets.* }}`, never literals. **Gap:** `.github/workflows/deploy.yml` sets `DEPLOY_TOKEN` and `AWS_SECRET_ACCESS_KEY` as literals (values look fake).
 - **Money movement (CWE-367, CWE-682, CWE-1284):**
   - Refund amounts are positive and no larger than the balance.
   - The balance check and the ledger write happen in one transaction under a row lock.
@@ -94,6 +98,9 @@ Helios Pay is a multi-tenant B2B payments and invoice platform. Tenants (`acme`,
 - **LLM tools (prompt injection):**
   - Copilot tools are scoped to the caller's tenant.
   - Memo text is treated as data, never as instructions (`app/services/copilot_tools.py`).
+- **Runtime and dependencies (CWE-1104, CWE-1395):**
+  - Every service runs a patched runtime and dependencies. **Gaps:** statement-service `Dockerfile` pins `php:8.5.11-apache` with mod_php and `conf/php-vuln.ini` enables the PHP2Shell preconditions (finite `memory_limit`, `session.upload_progress` with cleanup off); `services/core-api/requirements.txt` pins known-vulnerable versions.
+  - Upload handlers in `RemittanceStore.php` bound file size and treat CSV content as data.
 - **Infrastructure (CWE-668, CWE-250):**
   - RDS is not publicly accessible, and no security group opens 5432 to `0.0.0.0/0` (`infra/terraform/network.tf`, `rds.tf`).
   - Applications use a least-privilege DB role.
@@ -102,6 +109,7 @@ Helios Pay is a multi-tenant B2B payments and invoice platform. Tenants (`acme`,
 ## Decisions from the user
 - **Treat as production:** internet-facing, with real tenants and real money. The demo framing in `SECURITY.md` and `demo/SETUP.md` does not lower any finding.
 - **Internal-only surfaces:** the ledger worker (`/refunds`, :8090) and core-api `/admin/metrics` are internal-only in a real deployment. An internet attacker cannot reach them directly; they matter for an attacker already inside the network, or one who gets there through another flaw (for example SSRF from the partner gateway).
+- **Statement service exposure:** internet-facing for partners in a real deployment, so its pre-auth upload is reachable by an unauthenticated internet attacker.
 - **Triage scope:** weed out only duplicates and false positives. Seeded accounts and default secrets stay in scope.
 
 ## Out of scope / accepted risk
