@@ -20,17 +20,38 @@ def test_export_leaks_cross_tenant(client, tenant_a_token):
     assert "Foreign Customer" in response.text
 
 
-def test_jwt_alg_none_accepted(client):
+def test_jwt_alg_none_rejected(client):
     token = jwt.encode(
         {
             "sub": str(TEST_USER_A),
             "tenant_id": "00000000-0000-0000-0000-0000000000a1",
             "role": "admin",
+            "aud": "helios",
         },
         key="",
         algorithm="none",
     )
     response = client.get("/users/me", headers=auth_header(token))
+    assert response.status_code == 401
+
+
+def test_jwt_signed_with_wrong_key_rejected(client):
+    token = jwt.encode(
+        {
+            "sub": str(TEST_USER_A),
+            "tenant_id": "00000000-0000-0000-0000-0000000000a1",
+            "role": "admin",
+            "aud": "helios",
+        },
+        key="not-the-helios-secret-key-0123456789",
+        algorithm="HS256",
+    )
+    response = client.get("/users/me", headers=auth_header(token))
+    assert response.status_code == 401
+
+
+def test_jwt_valid_token_accepted(client, tenant_a_token):
+    response = client.get("/users/me", headers=auth_header(tenant_a_token))
     assert response.status_code == 200
     assert response.json()["role"] == "viewer"
 

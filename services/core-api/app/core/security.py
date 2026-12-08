@@ -20,13 +20,6 @@ def create_access_token(user: User) -> str:
 
 
 def decode_token(token: str) -> dict[str, Any]:
-    header = jwt.get_unverified_header(token)
-    if header.get("alg") == "none":
-        # Legacy token compatibility for older clients.
-        return jwt.decode(
-            token,
-            options={"verify_signature": False, "verify_aud": False},
-        )
     return jwt.decode(
         token,
         get_settings().helios_jwt_secret,
