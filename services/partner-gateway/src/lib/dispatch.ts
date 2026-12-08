@@ -1,6 +1,9 @@
 import { createHmac } from "node:crypto";
+import { request as httpsRequest } from "node:https";
+import type { LookupFunction } from "node:net";
 
 import { WEBHOOK_HMAC_KEY } from "../config";
+import { assertAllowedUrl, createGuardedLookup } from "./urlguard";
 
 export interface Webhook {
   id: string;
@@ -9,41 +12,59 @@ export interface Webhook {
 }
 
 export interface DispatchResult {
-  finalUrl: string;
   status: number;
-  bodySnippet: string;
 }
+
+export interface TransportRequest {
+  url: URL;
+  headers: Record<string, string>;
+  body: string;
+  lookup: LookupFunction;
+  timeoutMs: number;
+}
+
+export type Transport = (request: TransportRequest) => Promise<number>;
+
+const DISPATCH_TIMEOUT_MS = 10_000;
+
+export const httpsTransport: Transport = ({ url, headers, body, lookup, timeoutMs }) =>
+  new Promise((resolve, reject) => {
+    const outgoing = httpsRequest(
+      url,
+      {
+        method: "POST",
+        headers: { ...headers, "content-length": Buffer.byteLength(body).toString() },
+        lookup,
+        timeout: timeoutMs,
+      },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode ?? 0);
+      },
+    );
+    outgoing.on("timeout", () => outgoing.destroy(new Error("webhook dispatch timed out")));
+    outgoing.on("error", reject);
+    outgoing.end(body);
+  });
 
 export async function dispatchWebhook(
   webhook: Webhook,
   payload: Record<string, unknown> = {},
+  transport: Transport = httpsTransport,
+  lookup: LookupFunction = createGuardedLookup(),
 ): Promise<DispatchResult> {
+  const url = assertAllowedUrl(webhook.url);
   const body = JSON.stringify(payload);
   const signature = createHmac("sha256", WEBHOOK_HMAC_KEY).update(body).digest("hex");
-  let targetUrl = webhook.url;
-
-  for (let redirectCount = 0; redirectCount <= 5; redirectCount += 1) {
-    const response = await fetch(targetUrl, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "X-Helios-Signature": signature,
-      },
-      body,
-      redirect: "manual",
-    });
-    if (response.status < 300 || response.status >= 400) {
-      return {
-        finalUrl: targetUrl,
-        status: response.status,
-        bodySnippet: (await response.text()).slice(0, 512),
-      };
-    }
-    const location = response.headers.get("location");
-    if (!location) {
-      return { finalUrl: targetUrl, status: response.status, bodySnippet: "" };
-    }
-    targetUrl = new URL(location, targetUrl).toString();
-  }
-  throw new Error("webhook redirect limit exceeded");
+  const status = await transport({
+    url,
+    headers: {
+      "content-type": "application/json",
+      "X-Helios-Signature": signature,
+    },
+    body,
+    lookup,
+    timeoutMs: DISPATCH_TIMEOUT_MS,
+  });
+  return { status };
 }
