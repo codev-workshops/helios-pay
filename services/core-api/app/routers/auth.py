@@ -1,5 +1,5 @@
 import bcrypt
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 
 from app.core.security import create_access_token
@@ -10,7 +10,7 @@ from app.schemas.auth import (
     PasswordResetConfirm,
     PasswordResetRequest,
 )
-from app.services.reset import confirm_reset, request_reset
+from app.services.reset import confirm_reset, request_reset, reset_ip_limiter
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -32,9 +32,14 @@ def login(payload: LoginRequest, db=Depends(get_db)):
 
 
 @router.post("/password-reset/request")
-def password_reset_request(payload: PasswordResetRequest, db=Depends(get_db)):
-    token = request_reset(db, payload.email)
-    return {"status": "ok", "token": token}
+def password_reset_request(payload: PasswordResetRequest, request: Request, db=Depends(get_db)):
+    client_ip = request.client.host if request.client else "unknown"
+    if not reset_ip_limiter.allow(client_ip):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many reset requests"
+        )
+    request_reset(db, payload.email)
+    return {"status": "ok"}
 
 
 @router.post("/password-reset/confirm")
