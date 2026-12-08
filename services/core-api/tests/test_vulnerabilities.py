@@ -1,8 +1,10 @@
 import jwt
+import pytest
 
+from app.core.security import create_access_token
 from app.db.session import SessionLocal
-from app.models import Invoice
-from tests.conftest import TEST_INVOICE_A, TEST_INVOICE_B, TEST_USER_A
+from app.models import Invoice, User
+from tests.conftest import TEST_INVOICE_A, TEST_INVOICE_B, TEST_TENANT_A, TEST_USER_A
 
 
 def auth_header(token):
@@ -77,11 +79,55 @@ def test_legacy_route_is_not_mounted_by_default(client):
     assert client.get("/legacy/debug").status_code == 404
 
 
-def test_v16_command_injection(client, tenant_a_token):
+def role_token(role):
+    return create_access_token(User(id=TEST_USER_A, tenant_id=TEST_TENANT_A, role=role))
+
+
+def admin_token():
+    return role_token("admin")
+
+
+@pytest.mark.parametrize("role", ["viewer", "operator"])
+def test_v16_diagnostics_requires_admin(client, role):
     response = client.post(
         "/diagnostics/connectivity",
-        headers=auth_header(tenant_a_token),
-        json={"host": "127.0.0.1; echo INJECTED_MARKER"},
+        headers=auth_header(role_token(role)),
+        json={"host": "localhost"},
+    )
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "x; id",
+        "127.0.0.1; echo INJECTED_MARKER",
+        "$(id)",
+        "`id`",
+        "localhost && id",
+        "localhost | id",
+        "localhost\nid",
+        "-s passwd",
+        "",
+    ],
+)
+def test_v16_command_injection_rejected(client, host):
+    response = client.post(
+        "/diagnostics/connectivity",
+        headers=auth_header(admin_token()),
+        json={"host": host},
+    )
+    assert response.status_code == 422
+    assert "output" not in response.json()
+    assert "uid=" not in response.text
+
+
+def test_v16_connectivity_resolves_valid_host(client):
+    response = client.post(
+        "/diagnostics/connectivity",
+        headers=auth_header(admin_token()),
+        json={"host": "127.0.0.1"},
     )
     assert response.status_code == 200
-    assert "INJECTED_MARKER" in response.json()["output"]
+    body = response.json()
+    assert body == {"host": "127.0.0.1", "resolved": True, "addresses": ["127.0.0.1"]}
