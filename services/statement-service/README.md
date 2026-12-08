@@ -14,11 +14,19 @@ summary, and can list prior imports.
 |---|---|---|
 | GET | `/healthz` | Liveness |
 | GET | `/version` | Runtime + PHP2Shell affected-version report |
-| GET | `/remittances` | List imported remittance summaries |
+| GET | `/remittances` | List the authenticated partner's remittance summaries |
 | POST | `/remittances/import` | Multipart upload of a remittance advice CSV |
 
-`POST /remittances/import` is a reachable, pre-auth `multipart/form-data`
-(RFC1867) endpoint — the exact request path PHP2Shell abuses.
+The remittance routes require `Authorization: Bearer <partner token>`: an HS256
+JWT signed with `HELIOS_JWT_SECRET`, `aud` = `helios-statement`, a `partner`
+claim and an `exp`. Records are stored under, and listed for, the token's
+partner only; a `partnerRef` form field that differs from it is rejected (403).
+Imports are limited per partner (`STATEMENT_IMPORT_LIMIT` per
+`STATEMENT_IMPORT_WINDOW_SECONDS`, default 20 per 3600s; 429 past it).
+
+PHP still parses the `multipart/form-data` (RFC1867) body of
+`POST /remittances/import` before the token check runs — the exact request path
+PHP2Shell abuses.
 
 ## PHP2Shell — CVE-2026-109618 and CVE-2026-109619
 

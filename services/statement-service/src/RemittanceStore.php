@@ -70,13 +70,16 @@ final class RemittanceStore
         return $record;
     }
 
-    public function list(): array
+    /**
+     * Summaries of the given partner's imports only.
+     */
+    public function list(string $partnerRef): array
     {
         $summaries = [];
 
         foreach (glob($this->dataDir . '/*.json') ?: [] as $path) {
             $record = json_decode((string) file_get_contents($path), true);
-            if (!is_array($record)) {
+            if (!is_array($record) || ($record['partnerRef'] ?? null) !== $partnerRef) {
                 continue;
             }
 

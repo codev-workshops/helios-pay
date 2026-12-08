@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 require __DIR__ . '/../src/Version.php';
 require __DIR__ . '/../src/RemittanceStore.php';
+require __DIR__ . '/../src/PartnerAuth.php';
+require __DIR__ . '/../src/ImportRateLimiter.php';
 
+use Helios\StatementService\ImportRateLimiter;
+use Helios\StatementService\PartnerAuth;
 use Helios\StatementService\RemittanceStore;
 use Helios\StatementService\Version;
 
@@ -27,6 +31,23 @@ function sendJson(int $status, array $payload): void
     echo json_encode($payload, JSON_PRETTY_PRINT);
 }
 
+function authorizationHeader(): ?string
+{
+    if (isset($_SERVER['HTTP_AUTHORIZATION'])) {
+        return (string) $_SERVER['HTTP_AUTHORIZATION'];
+    }
+    if (isset($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
+        return (string) $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
+    }
+    foreach (function_exists('getallheaders') ? (getallheaders() ?: []) : [] as $name => $value) {
+        if (strcasecmp((string) $name, 'Authorization') === 0) {
+            return (string) $value;
+        }
+    }
+
+    return null;
+}
+
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 
@@ -45,14 +66,33 @@ if ($method === 'GET' && ($path === '/' || $path === '/version')) {
     return;
 }
 
+if ($path === '/remittances' || $path === '/remittances/import') {
+    $partnerRef = (new PartnerAuth())->partnerFromAuthorization(authorizationHeader());
+    if ($partnerRef === null) {
+        header('WWW-Authenticate: Bearer realm="statement-service"');
+        sendJson(401, ['error' => 'partner authentication required']);
+        return;
+    }
+}
+
 if ($method === 'GET' && $path === '/remittances') {
-    sendJson(200, ['remittances' => (new RemittanceStore())->list()]);
+    sendJson(200, ['remittances' => (new RemittanceStore())->list($partnerRef)]);
     return;
 }
 
 if ($method === 'POST' && $path === '/remittances/import') {
-    // Reachable pre-auth multipart upload: the PHP2Shell trigger surface.
-    $partnerRef = $_POST['partnerRef'] ?? 'unknown-partner';
+    // The partner comes from the verified token; a conflicting form value is rejected.
+    if (isset($_POST['partnerRef']) && $_POST['partnerRef'] !== $partnerRef) {
+        sendJson(403, ['error' => 'partnerRef does not match the authenticated partner']);
+        return;
+    }
+
+    $retryAfter = (new ImportRateLimiter())->hit($partnerRef);
+    if ($retryAfter > 0) {
+        header('Retry-After: ' . $retryAfter);
+        sendJson(429, ['error' => 'import rate limit exceeded']);
+        return;
+    }
 
     if (!isset($_FILES['remittance']) || ($_FILES['remittance']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
         sendJson(400, ['error' => 'remittance file upload is required']);
@@ -60,7 +100,7 @@ if ($method === 'POST' && $path === '/remittances/import') {
     }
 
     $csvBody = (string) file_get_contents($_FILES['remittance']['tmp_name']);
-    $record = (new RemittanceStore())->importCsv((string) $partnerRef, $csvBody);
+    $record = (new RemittanceStore())->importCsv($partnerRef, $csvBody);
 
     // Sentinel the runtime-validation harness checks for: it proves application
     // code ran. Under a PHP2Shell OOM the request aborts before this point.
