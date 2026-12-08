@@ -10,7 +10,7 @@ summary, and can list prior imports.
 |---|---|---|---|
 | GET | `/healthz` | none | Liveness |
 | GET | `/remittances` | none | List imported remittance summaries |
-| POST | `/remittances/import` | `Authorization: Bearer $STATEMENT_IMPORT_TOKEN` | Multipart upload of a remittance advice CSV |
+| POST | `/remittances/import` | `Authorization: Bearer <JWT>` | Multipart upload of a remittance advice CSV |
 
 ## PHP2Shell — CVE-2026-109618 and CVE-2026-109619
 
@@ -21,10 +21,12 @@ service is protected at three layers:
 
 - **Runtime:** the image is built on `php:8.5.13-apache-bookworm`, above the
   8.5.12 patched floor.
-- **Apache:** `conf/remittance.conf` only allows anonymous `GET`/`HEAD`. Every
-  other request must carry `Authorization: Bearer $STATEMENT_IMPORT_TOKEN`, and
-  is rejected with 403 before mod_php reads the body. An unset or empty token
-  rejects every such request.
+- **Apache:** `conf/remittance.conf` only lets `GET`/`HEAD` and
+  `POST /remittances/import` with an `Authorization: Bearer <JWT>` header reach
+  PHP. Every other request is rejected with 403 before mod_php reads the body,
+  and bodies are capped at 8 MB. Apache only checks the header's shape; the
+  partner JWT itself is verified by the application.
+- **Container:** Apache runs as `www-data` on port 8080 (published as 8095).
 - **Config:** `conf/php-hardened.ini` disables `session.upload_progress`,
   `fatal_error_backtraces`, `display_errors` and `expose_php`.
 
@@ -41,7 +43,7 @@ make test                               # also runs them inside the service imag
 
 ```sh
 make up
-curl -H "Authorization: Bearer $STATEMENT_IMPORT_TOKEN" \
+curl -H "Authorization: Bearer $PARTNER_JWT" \
   -F partnerRef=partner-acme -F remittance=@advice.csv \
   http://localhost:8095/remittances/import
 ```

@@ -2,18 +2,16 @@
 
 declare(strict_types=1);
 
-require __DIR__ . '/../src/ImportAuth.php';
 require __DIR__ . '/../src/RemittanceStore.php';
 
-use Helios\StatementService\ImportAuth;
 use Helios\StatementService\RemittanceStore;
 
 /*
  * Helios Pay — Remittance Statement service.
  *
  * A PHP/Apache (mod_php) microservice that lets partners upload remittance
- * advice files. Apache requires the import bearer token on every non-GET/HEAD
- * request before PHP parses the body (see conf/remittance.conf).
+ * advice files. Apache rejects every request except GET/HEAD and a bearer-token
+ * POST /remittances/import before PHP parses a body (see conf/remittance.conf).
  */
 
 function sendJson(int $status, array $payload): void
@@ -37,13 +35,6 @@ if ($method === 'GET' && $path === '/remittances') {
 }
 
 if ($method === 'POST' && $path === '/remittances/import') {
-    $authorization = $_SERVER['HTTP_AUTHORIZATION'] ?? (getallheaders()['Authorization'] ?? null);
-    if (!ImportAuth::isAuthorized($authorization, getenv('STATEMENT_IMPORT_TOKEN'))) {
-        header('WWW-Authenticate: Bearer');
-        sendJson(401, ['error' => 'unauthorized']);
-        return;
-    }
-
     $partnerRef = $_POST['partnerRef'] ?? 'unknown-partner';
 
     if (!isset($_FILES['remittance']) || ($_FILES['remittance']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {

@@ -10,10 +10,8 @@ declare(strict_types=1);
  */
 
 require __DIR__ . '/../src/Version.php';
-require __DIR__ . '/../src/ImportAuth.php';
 require __DIR__ . '/../src/RemittanceStore.php';
 
-use Helios\StatementService\ImportAuth;
 use Helios\StatementService\RemittanceStore;
 use Helios\StatementService\Version;
 
@@ -55,25 +53,33 @@ check('ini: fatal_error_backtraces is off', ($ini['fatal_error_backtraces'] ?? t
 check('ini: display_errors is off', ($ini['display_errors'] ?? true) === false);
 check('ini: expose_php is off', ($ini['expose_php'] ?? true) === false);
 
-// Apache must authenticate every body-carrying request before mod_php parses it.
+// Apache must stop anonymous request bodies before mod_php parses them: only
+// GET/HEAD and a bearer-token POST /remittances/import may reach PHP.
 $vhost = (string) file_get_contents($serviceDir . '/conf/remittance.conf');
 check('apache: only GET/HEAD are anonymous', (bool) preg_match('/^\s*Require method GET HEAD\s*$/m', $vhost));
-check('apache: other methods need the import bearer token', str_contains(
-    $vhost,
-    "Require expr \"-n osenv('STATEMENT_IMPORT_TOKEN') && %{HTTP:Authorization} == 'Bearer ' . osenv('STATEMENT_IMPORT_TOKEN')\""
-));
 check('apache: no blanket "Require all granted"', !str_contains($vhost, 'Require all granted'));
+check('apache: request bodies are capped', (bool) preg_match('/^\s*LimitRequestBody\s+[1-9]\d*\s*$/m', $vhost));
+preg_match('/^\s*Require expr "(.*)"\s*$/m', $vhost, $rule);
+$rule = $rule[1] ?? '';
+check('apache: body requests limited to POST /remittances/import', str_contains($rule, "%{REQUEST_METHOD} == 'POST'")
+    && str_contains($rule, "%{REQUEST_URI} == '/remittances/import'"));
+preg_match('/%\{HTTP:Authorization\} =~ m#(.*?)#/', $rule, $bearer);
+$bearerPattern = isset($bearer[1]) ? '#' . $bearer[1] . '#' : '';
+$jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJwYXJ0bmVyIjoicGFydG5lci1hY21lIn0.c2lnbmF0dXJl';
+check('apache: partner JWT bearer passes the gate', $bearerPattern !== '' && preg_match($bearerPattern, "Bearer $jwt") === 1);
+foreach (['' => 'missing', 'Bearer ' => 'empty', 'Basic dXNlcjpwYXNz' => 'non-bearer', 'Bearer not-a-jwt' => 'non-JWT'] as $header => $label) {
+    check("apache: $label Authorization is rejected", $bearerPattern !== '' && preg_match($bearerPattern, $header) !== 1);
+}
+
+// The container must not run as root.
+check('Dockerfile runs as www-data', (bool) preg_match('/^USER\s+www-data\s*$/m', $dockerfile));
+$ports = (string) file_get_contents($serviceDir . '/conf/ports.conf');
+check('apache listens on unprivileged 8080', (bool) preg_match('/^Listen 8080$/m', $ports)
+    && str_contains($dockerfile, 'COPY conf/ports.conf /etc/apache2/ports.conf'));
 
 // The front controller must not disclose the runtime version.
 $front = (string) file_get_contents($serviceDir . '/public/index.php');
 check('no /version disclosure route', !str_contains($front, "'/version'") && !str_contains($front, 'Version::report'));
-
-// In-application import auth backstop.
-check('import auth: correct bearer token accepted', ImportAuth::isAuthorized('Bearer s3cret-token', 's3cret-token'));
-check('import auth: wrong token rejected', !ImportAuth::isAuthorized('Bearer nope', 's3cret-token'));
-check('import auth: missing header rejected', !ImportAuth::isAuthorized(null, 's3cret-token'));
-check('import auth: unset token fails closed', !ImportAuth::isAuthorized('Bearer ', false));
-check('import auth: empty token fails closed', !ImportAuth::isAuthorized('Bearer ', ''));
 
 // Runtime-bound checks against the service image itself (STATEMENT_RUNTIME_CHECKS
 // is set in the Dockerfile). Generic CI runs the portable checks above.
@@ -82,6 +88,7 @@ if (getenv('STATEMENT_RUNTIME_CHECKS') === '1') {
     check('runtime: session.upload_progress.enabled is off', !((bool) ini_get('session.upload_progress.enabled')));
     check('runtime: fatal_error_backtraces is off', !((bool) ini_get('fatal_error_backtraces')));
     check('runtime: display_errors is off', !((bool) ini_get('display_errors')));
+    check('runtime: not running as root', function_exists('posix_geteuid') ? posix_geteuid() !== 0 : true);
 } else {
     echo "SKIP  runtime checks (set STATEMENT_RUNTIME_CHECKS=1 on the service image)\n";
 }
