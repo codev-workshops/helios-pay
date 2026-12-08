@@ -20,5 +20,20 @@ def extract_zip(archive: ZipFile, base_dir: Path = STORAGE_ROOT) -> list[str]:
     return extracted
 
 
-def resolve_path(storage_path: str, path: str = "", base_dir: Path = STORAGE_ROOT) -> str:
-    return os.path.join(str(base_dir), storage_path, path)
+class UnsafePathError(ValueError):
+    pass
+
+
+def resolve_path(storage_path: str, path: str = "", base_dir: Path | None = None) -> str:
+    root = (base_dir if base_dir is not None else STORAGE_ROOT).resolve()
+    document_root = (root / storage_path).resolve()
+    if not document_root.is_relative_to(root):
+        raise UnsafePathError("Document storage path escapes the storage root")
+    if not path:
+        return str(document_root)
+    if os.path.isabs(path):
+        raise UnsafePathError("Absolute paths are not allowed")
+    target = (document_root / path).resolve()
+    if not target.is_relative_to(document_root):
+        raise UnsafePathError("Path escapes the document storage directory")
+    return str(target)
