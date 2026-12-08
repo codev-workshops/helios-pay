@@ -2,7 +2,7 @@ import csv
 import io
 import uuid
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import PlainTextResponse
@@ -14,7 +14,7 @@ from app.models.billing import Invoice
 from app.schemas.invoice import InvoiceCreate, InvoiceSearch
 from app.services.authz import require_tenant
 from app.services.search import search_invoices
-from app.services.storage import extract_zip
+from app.services.storage import UnsafeArchiveError, extract_zip
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
 
@@ -88,6 +88,11 @@ def upload_statement(
     file: UploadFile = File(...),
     _claims: Claims = Depends(require_role("operator")),
 ):
-    with ZipFile(file.file) as archive:
-        extracted = extract_zip(archive, base_dir=Path("uploads") / str(invoice_id))
+    try:
+        with ZipFile(file.file) as archive:
+            extracted = extract_zip(archive, base_dir=Path("uploads") / str(invoice_id))
+    except BadZipFile:
+        raise HTTPException(status_code=400, detail="Upload is not a valid ZIP archive")
+    except UnsafeArchiveError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     return {"invoice_id": str(invoice_id), "files": extracted}
