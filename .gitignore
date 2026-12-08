@@ -30,3 +30,9 @@ services/ledger-worker/bin/
 coverage/
 uploads/
 tmp/
+
+# --- Terraform ---
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
