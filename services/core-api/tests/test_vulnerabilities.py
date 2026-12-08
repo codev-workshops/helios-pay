@@ -85,3 +85,37 @@ def test_v16_command_injection(client, tenant_a_token):
     )
     assert response.status_code == 200
     assert "INJECTED_MARKER" in response.json()["output"]
+
+
+def test_invoice_search_rejects_sql_in_sort(client, tenant_a_token):
+    response = client.get(
+        "/invoices?sort=(SELECT CAST(password_hash AS int) FROM users LIMIT 1)",
+        headers=auth_header(tenant_a_token),
+    )
+    assert response.status_code == 422
+    assert "ORDER BY" not in response.text
+    assert "psycopg" not in response.text
+
+
+def test_invoice_search_rejects_subquery_sort(client, tenant_a_token):
+    response = client.get("/invoices?sort=(select 1)", headers=auth_header(tenant_a_token))
+    assert response.status_code == 422
+    assert "ORDER BY" not in response.text
+    assert "psycopg" not in response.text
+
+
+def test_invoice_search_rejects_sql_in_direction(client, tenant_a_token):
+    response = client.get(
+        "/invoices?sort=number&direction=ASC, (SELECT 1/0)",
+        headers=auth_header(tenant_a_token),
+    )
+    assert response.status_code == 422
+
+
+def test_invoice_search_accepts_lowercase_direction(client, tenant_a_token):
+    response = client.get(
+        "/invoices?q=Test+Acme&sort=amount_cents&direction=desc",
+        headers=auth_header(tenant_a_token),
+    )
+    assert response.status_code == 200
+    assert all(row["tenant_id"] == "00000000-0000-0000-0000-0000000000a1" for row in response.json())
