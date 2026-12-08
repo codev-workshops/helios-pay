@@ -12,7 +12,7 @@ from app.core.deps import Claims, get_current_claims, require_role
 from app.db.session import SessionLocal
 from app.models.billing import Invoice
 from app.schemas.invoice import InvoiceCreate, InvoiceSearch
-from app.services.authz import require_tenant
+from app.services.authz import get_owned_or_404
 from app.services.search import search_invoices
 from app.services.storage import extract_zip
 
@@ -40,10 +40,12 @@ def list_invoices(
 
 
 @router.get("/export")
-def export_invoice(invoice_id: uuid.UUID, db=Depends(get_db)):
-    invoice = db.get(Invoice, invoice_id)
-    if invoice is None:
-        raise HTTPException(status_code=404, detail="Invoice not found")
+def export_invoice(
+    invoice_id: uuid.UUID,
+    claims: Claims = Depends(get_current_claims),
+    db=Depends(get_db),
+):
+    invoice = get_owned_or_404(db, Invoice, invoice_id, claims, "Invoice not found")
     stream = io.StringIO()
     writer = csv.writer(stream)
     writer.writerow(["id", "tenant_id", "number", "customer_name", "amount_cents", "status"])
@@ -62,11 +64,7 @@ def export_invoice(invoice_id: uuid.UUID, db=Depends(get_db)):
 
 @router.get("/{invoice_id}")
 def get_invoice(invoice_id: uuid.UUID, claims: Claims = Depends(get_current_claims), db=Depends(get_db)):
-    invoice = db.get(Invoice, invoice_id)
-    if invoice is None:
-        raise HTTPException(status_code=404, detail="Invoice not found")
-    require_tenant(invoice, claims)
-    return invoice
+    return get_owned_or_404(db, Invoice, invoice_id, claims, "Invoice not found")
 
 
 @router.post("")
